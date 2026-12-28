@@ -1,0 +1,53 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        compiler: [gcc, clang]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install packages
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build liburing-dev clang
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_C_COMPILER=${{ matrix.compiler }}
+      - name: Build
+        run: cmake --build build
+      - name: Test
+        # No tests exist on day 1. Change to --no-tests=error once the first test lands.
+        run: ctest --test-dir build --output-on-failure --no-tests=ignore
+
+  platform-check:
+    # Day 0 check from the plan: kernel version, liburing version, and whether io_uring
+    # works on a GitHub runner. Informational: it never blocks a pull request.
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    steps:
+      - name: Report
+        run: |
+          uname -r
+          sudo apt-get update && sudo apt-get install -y liburing-dev
+          pkg-config --modversion liburing
+          cat > /tmp/uring_probe.c <<'EOC'
+          #include <liburing.h>
+          #include <stdio.h>
+          #include <string.h>
+          int main(void) {
+            struct io_uring ring;
+            int r = io_uring_queue_init(8, &ring, 0);
+            if (r < 0) { printf("io_uring_queue_init failed: %s\n", strerror(-r)); return 1; }
+            printf("io_uring works\n");
+            io_uring_queue_exit(&ring);
+            return 0;
+          }
+          EOC
+          gcc -Wall -Wextra -Werror /tmp/uring_probe.c -luring -o /tmp/uring_probe
+          /tmp/uring_probe

@@ -26,28 +26,17 @@ jobs:
         run: ctest --test-dir build --output-on-failure --no-tests=ignore
 
   platform-check:
-    # Day 0 check from the plan: kernel version, liburing version, and whether io_uring
-    # works on a GitHub runner. Informational: it never blocks a pull request.
+    # Day 0 check from the plan: kernel version, liburing version, and whether a real
+    # io_uring read works on a GitHub runner. Informational: it never blocks a pull request.
+    # Because of continue-on-error, a green tick does not prove the probe passed. Read the log.
     runs-on: ubuntu-24.04
     continue-on-error: true
     steps:
+      - uses: actions/checkout@v7
       - name: Report
         run: |
           uname -r
           sudo apt-get update && sudo apt-get install -y liburing-dev
           pkg-config --modversion liburing
-          cat > /tmp/uring_probe.c <<'EOC'
-          #include <liburing.h>
-          #include <stdio.h>
-          #include <string.h>
-          int main(void) {
-            struct io_uring ring;
-            int r = io_uring_queue_init(8, &ring, 0);
-            if (r < 0) { printf("io_uring_queue_init failed: %s\n", strerror(-r)); return 1; }
-            printf("io_uring works\n");
-            io_uring_queue_exit(&ring);
-            return 0;
-          }
-          EOC
-          gcc -Wall -Wextra -Werror /tmp/uring_probe.c -luring -o /tmp/uring_probe
+          gcc -std=c11 -D_GNU_SOURCE -Wall -Wextra -Werror tools/uring_probe.c -luring -o /tmp/uring_probe
           /tmp/uring_probe

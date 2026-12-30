@@ -74,7 +74,8 @@ int plog_open(struct plog **out, const struct rl_io *io, const char *dir,
               const struct plog_cfg *cfg, struct plog_recovery *report);
 
 /* Memory only, never suspends: assigns offsets and copies into the pending
- * buffer. Returns -EAGAIN when that buffer is full. */
+ * buffer. Returns 0, -EAGAIN when that buffer is full, or -EINVAL when count is
+ * 0 or len is above the 1 MiB body limit. */
 int plog_append(struct plog *l, const void *records, uint32_t len,
                 uint32_t count, uint64_t *base_offset);
 
@@ -84,8 +85,11 @@ int plog_append(struct plog *l, const void *records, uint32_t len,
  * If it returns -ENOSPC or -EDQUOT, every pending batch is dropped, including
  * appends that arrived while it was suspended, and the broker fails every
  * waiter with STORAGE_FULL before it suspends again. The write is truncated
- * back to the last good length and the next offset is reset. If only meta
- * failed after the data landed, it returns 0. Any error with a failed sync is
+ * back to the last good length and the next offset is reset. If only the meta
+ * write failed with -ENOSPC or -EDQUOT after the data landed, it returns 0.
+ * A brand new partition whose first meta could not be written still accepts
+ * appends into memory: plog_flush writes that meta before any batch, and if it
+ * cannot, returns -ENOSPC or -EDQUOT as above. Any error with a failed sync is
  * -EIO. */
 int plog_flush(struct plog *l, bool sync);
 int plog_sync(struct plog *l);
@@ -109,7 +113,8 @@ uint64_t plog_visible_end(const struct plog *l);
 uint64_t plog_log_start(const struct plog *l);
 int64_t  plog_offset_get(const struct plog *l, const char *consumer); /* -1 = none */
 
-/* Clean shutdown. Appends must have stopped, and the flusher has already run
+/* Clean shutdown. Appends must have stopped, no other plog call may be in
+ * flight (including a suspended plog_read), and the flusher has already run
  * plog_flush(l, true). Writes meta for the already-synced position unless the
  * plog had a fatal error. -ENOSPC while writing meta keeps the old meta and is
  * not an error. A sync failure is -EIO. May suspend. Never retries close() on

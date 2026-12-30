@@ -632,40 +632,41 @@ The month ends with a crash-tested, measured single-node broker, and each week c
 
 ## 13. Working rules
 
-You write the code yourselves and may get help. If any code is generated, you understand it line by line and check that it meets the project deliverables. The rules below keep both authors able to explain every module, including the half they did not write.
+An agent may draft whole files. What matters is that each of you can explain every module in an interview: why it is built that way, what each invariant protects, and what breaks if a line is removed. The rules below keep that true, including for the half you did not write.
 
-**Rules for the by-hand modules**
+**Rules for the drafted and by-hand modules**
 
-1. The owner attempts it first. Agents start with hints, explanations, review and test ideas.
-2. If the owner is stuck, an agent may generate a small piece, about one function at a time, never a whole module.
-3. The pull request says which parts were generated. The owner explains them line by line and names the invariant or deliverable each part serves.
-4. It merges only when the tests pass and the owner can explain it with the code closed. The reviewer still explains the change back in two sentences.
-5. Exception: Saatwik and Sumukh always write the checker’s assertions themselves.
+1. An agent may draft a whole file. Each draft comes with a short note: the main ideas, the invariant each part serves, and the questions an interviewer would ask about it.
+2. The pull request names every drafted file or part.
+3. Before it merges, the owner reads the draft, changes or extends something that matters (a check, an edge case, a test, or the fix for a planted bug), and explains the module with the code closed.
+4. It merges only when the tests pass and the reviewer can explain the change back in two sentences.
+5. Exceptions: the checker’s assertions and the invariant comments are always written by the two humans themselves. An agent never writes both a module and the checks that test it for the same mistake.
 
 **Who writes what**
 
 | Module | Owner | Writing |
 | --- | --- | --- |
-| Batch codec, CRC32C use, `plog`, segment, index, `meta`, recovery | Saatwik | By hand |
-| Blocking, recording and fault backends; power-loss simulator; checker assertions | Saatwik | By hand |
-| Planted-bug variants, invariant comments, latency histogram | Saatwik | By hand |
-| Slab and arena allocators | Saatwik | By hand |
-| Offsets file, `CommitOffset` storage, retention | Saatwik | By hand |
-| Thread-per-connection comparison build | Saatwik | By hand, minimal |
-| Open-loop load generator: scheduling and latency recording | Saatwik | By hand |
-| Coroutine switch including assembly, run queue, timers, events | Sumukh | By hand |
-| `io_uring` loop and file backend, SPSC ring, wake-up protocol, forwarding | Sumukh | By hand |
-| Partition service (flusher and waiters), frame parser, connection limits | Sumukh | By hand |
-| Produce, Fetch, ListOffsets, Metadata and CommitOffset handlers | Sumukh | By hand |
-| Startup and shutdown order | Sumukh | By hand |
-| Buffer pool | Sumukh | By hand; a plain free list if week 2 slips |
+| Batch codec, CRC32C use, `plog`, segment, index, `meta`, recovery | Saatwik | Agent drafts; owner reworks and explains |
+| Blocking, recording and fault backends; power-loss simulator | Saatwik | Agent drafts; owner reworks and explains |
+| Checker assertions and invariant comments | Both | By hand |
+| Planted-bug variants, latency histogram | Saatwik | Agent drafts; owner reworks and explains |
+| Slab and arena allocators | Saatwik | Agent drafts; owner reworks and explains |
+| Offsets file, `CommitOffset` storage, retention | Saatwik | Agent drafts; owner reworks and explains |
+| Thread-per-connection comparison build | Saatwik | Agent drafts, minimal; owner reworks and explains |
+| Open-loop load generator: scheduling and latency recording | Saatwik | Agent drafts; owner reworks and explains |
+| Coroutine switch including assembly, run queue, timers, events | Sumukh | Agent drafts; owner reworks and explains |
+| `io_uring` loop and file backend, SPSC ring, wake-up protocol, forwarding | Sumukh | Agent drafts; owner reworks and explains |
+| Partition service (flusher and waiters), frame parser, connection limits | Sumukh | Agent drafts; owner reworks and explains |
+| Produce, Fetch, ListOffsets, Metadata and CommitOffset handlers | Sumukh | Agent drafts; owner reworks and explains |
+| Startup and shutdown order | Sumukh | Agent drafts; owner reworks and explains |
+| Buffer pool | Sumukh | Agent drafts; a plain free list if week 2 slips |
 | Topic config parser, `logdump` | Saatwik | Agent may write; human reviews; the parser is fuzzed |
 | C client library, `SIGUSR1` stats dump | Sumukh | Agent may write; human reviews |
 | Test producer, `flock` and open-file limit setup | Sumukh | Agent may write |
 | Fuzz target wrappers, `kill -9` driver glue, benchmark scripts, chart and flamegraph scripts | Saatwik | Agent may write |
 | CMake, CI, unit-test scaffolding, `AGENTS.md`, README drafts | Both | Agent may write; the two of you decide every README claim |
 
-**`AGENTS.md`** sits at the repo root and tells any agent: C11, GCC and Clang, `-Wall -Wextra -Werror`; the `rl_` name prefix; every call returns a result or `-errno`; little-endian field-by-field encoding, never struct casts; how to build and run each test layer; that dependencies point one way (broker uses net, storage and runtime; storage includes only `io.h`); which modules are by hand and the five rules above; and that nothing in `include/ringlog/` changes without both owners’ approval after day 2.
+**`AGENTS.md`** sits at the repo root and tells any agent: C11, GCC and Clang, `-Wall -Wextra -Werror`; the `rl_` name prefix; every call returns a result or `-errno`; little-endian field-by-field encoding, never struct casts; how to build and run each test layer; that dependencies point one way (broker uses net, storage and runtime; storage includes only `io.h`); which modules are drafted by an agent and which parts stay by hand, and the rules above; and that nothing in `include/ringlog/` changes without both owners’ approval after day 2.
 
 `AGENTS.md` also carries the platform rules from section 1: Ubuntu 24.04 is the reference platform and CI runs on it; use only `liburing` 2.5 functions and kernel 6.8 features; no CMake newer than 3.28; zero warnings under both compiler sets; keep the repository and data inside the VM; publish no benchmark numbers from a MacBook.
 

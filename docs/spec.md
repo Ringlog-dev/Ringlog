@@ -128,6 +128,7 @@ struct rl_io_ops {
   int     (*unlink)(void *ctx, const char *path);
   int     (*mkdir)(void *ctx, const char *path, mode_t mode);
   int     (*sync_dir)(void *ctx, const char *path);
+  // Entries come in unspecified order, with "." and ".." skipped.
   int     (*list_dir)(void *ctx, const char *path, rl_dirent_cb cb, void *arg);
   int     (*drop_cache)(void *ctx, int fd);
 };
@@ -136,8 +137,13 @@ struct rl_io { const struct rl_io_ops *ops; void *ctx; };
 
 - Every call returns a result or `-errno`. No caller reads the global `errno`.
 - A write returns the full length or an error. The backend finishes short writes and retries `EINTR` and `EAGAIN` itself.
+- `pread` returns fewer than `len` bytes only at end of file, and 0 at end of file. Every backend, including the `io_uring` one, must finish short reads itself.
 - Any call may suspend the calling coroutine, so storage code must not assume that nothing else ran in between.
 - `drop_cache` uses `posix_fadvise`, which is advisory.
+- `list_dir`: the callback returns 0 to continue or `-errno` to stop, and `list_dir` returns that value. The callback makes no `io.h` calls, so recovery collects the `.tmp` names first and unlinks them after the listing. The name pointer is valid only during the callback.
+- `pwritev_sync`: `sync_failed` must not be NULL. It is set on every return path: false on entry, and true only if `datasync` itself fails after all bytes were written. A write error, including `ENOSPC`, leaves it false. plog maps any error with `sync_failed` true to `-EIO`, even `-ENOSPC`. `EINTR` and `EAGAIN` are retried for writes only, and a sync that ran and failed is never retried. On `io_uring`, a short or failed write cancels the linked sync with `-ECANCELED`. That is a write outcome, not a sync failure: the backend finishes the write and then syncs, or returns the write's error with `sync_failed` false.
+- `close` always releases the fd, even on error, and is never retried on `EINTR`.
+- Code behind `io.h` runs on 64 KiB coroutine stacks, so it uses no large local buffers and no deep recursion.
 
 **Storage interface (`plog.h`).** A plog is one partition’s log. It knows nothing about sockets, shards or coroutines, so tests can drive it from a plain `main`.
 
@@ -164,6 +170,10 @@ struct plog_recovery {
   bool     index_rebuilt;
 };
 
+// Creates topic and partition directories and syncs their parents (section 5).
+// Main runs it on the blocking backend before rt_run. data_dir must exist.
+int plog_init_dirs(const struct rl_io *io, const char *data_dir,
+                   const char *topic, uint32_t partitions);
 // -EBADMSG: the partition is refused (reported to clients as CORRUPT_LOG).
 int plog_open(struct plog **out, const struct rl_io *io, const char *dir,
               const struct plog_cfg *cfg, struct plog_recovery *report);
@@ -178,15 +188,26 @@ int plog_sync(struct plog *l);
 // returning. May suspend.
 int plog_offset_commit(struct plog *l, const char *consumer, uint64_t offset);
 // May suspend. Returns whole, CRC-checked batches up to the visible end.
-// cap must be at least RL_MAX_BATCH_BYTES.
+// Returns whole batches up to max_bytes, but always at least one.
+// cap must be at least RL_MAX_BATCH_BYTES, and max_bytes must be at most cap.
 // -EBADMSG: CRC failure or a disk read error (sent to clients as CORRUPT_LOG).
 // -ERANGE: the offset is out of range. Never -EIO, which is fatal.
-ssize_t plog_read(struct plog *l, uint64_t offset, void *buf, size_t cap);
+ssize_t plog_read(struct plog *l, uint64_t offset, void *buf, size_t cap,
+                  size_t max_bytes);
 uint64_t plog_visible_end(const struct plog *l);
 uint64_t plog_log_start(const struct plog *l);
 int64_t  plog_offset_get(const struct plog *l, const char *consumer);  // -1 = none
 int plog_close(struct plog *l);
 ```
+
+**Contracts.**
+
+- `plog_open`: the caller owns `*out`, released by `plog_close`. On failure `*out` is NULL and everything is freed. `report` may be NULL and is filled only on success. `cfg` and `dir` are copied. The `rl_io` struct, its ops table and `ctx` must all outlive the plog. A `pread` error during recovery returns `-EBADMSG`, not `-EIO`. `-ENOSPC` while writing `meta` at the end of recovery does not fail open. The broker refuses a partition on `-EBADMSG` and refuses to start on any other error. `-EINVAL` means a bad config, for example `pending_bytes` below `RL_MAX_BATCH_BYTES`. `-ENOMEM` and `-EIO` (a failed sync) are also possible.
+- `plog_append` returns 0, `-EAGAIN` when the pending buffer is full, or `-EINVAL` when `count` is 0 or `len` is above the 1 MiB body limit.
+- `plog_flush(l, true)` syncs earlier-written bytes even when nothing is pending. If it returns `-ENOSPC` or `-EDQUOT`, all pending batches are dropped, including appends that arrived while it was suspended, and the broker fails every waiter with `STORAGE_FULL` before it suspends again. If only the `meta` write failed with `-ENOSPC` or `-EDQUOT` after the data landed, it returns 0. A brand new partition whose first `meta` could not be written still accepts appends into memory: `plog_flush` writes that `meta` before any batch, and if it cannot, returns `-ENOSPC` or `-EDQUOT` as above.
+- `plog_read`: `max_bytes` bounds the response, but at least one batch is always returned, even above `max_bytes`. It matches the `max_bytes` that Fetch already carries on the wire.
+- `plog_close`: appends must have stopped, no other plog call may be in flight (including a suspended `plog_read`), and the flusher must have run `plog_flush(l, true)`. It writes `meta` for the already-synced position unless the plog had a fatal error. `-ENOSPC` there keeps the old `meta` and is not an error. A sync failure is `-EIO`. It may suspend, never retries `close()` on `EINTR`, and always frees the plog, so the caller must not touch it afterwards.
+- Storage code runs on 64 KiB coroutine stacks, so it uses no large local buffers and no deep recursion.
 
 One flusher per partition makes every disk change: writes, syncs, segment rolls, `meta` updates, offsets-file replacements and retention deletes. Appends may land in the pending buffer while a flush is suspended, and reads may run beside it. Nothing else needs coordinating.
 
@@ -200,14 +221,20 @@ One flusher per partition makes every disk change: writes, syncs, segment rolls,
 struct rt_waiter;
 struct rt_event { struct rt_waiter *head, *tail; };
 
+#define RL_SHUTDOWN_GRACE_MS 2000  // rt_send_all keeps working this long after rt_stop
+#define RL_SEND_MAX_IOV 16
+
 struct rt_msg {
   void (*handler)(struct rt_msg *m);  // runs on the target shard; must not suspend; may rt_spawn
+  struct rt_msg *next;                // overflow list link, owned by the runtime in flight
   // payload fields follow
 };
 
 int      rt_run(unsigned shards, void (*init_fn)(unsigned shard));  // start the pinned shard threads
-void     rt_stop(void);                             // ask every shard to finish
-int      rt_wait_signal(int *signo);                // SIGTERM and SIGUSR1
+void     rt_stop(void);                             // ask every shard to finish; thread-safe, idempotent
+bool     rt_stopping(void);                         // true once rt_stop has been called
+int      rt_join(void);                             // main thread: wait until every shard is idle
+int      rt_wait_signal(int *signo);                // SIGTERM, SIGINT and SIGUSR1
 unsigned rt_shard_id(void);
 int      rt_spawn(void (*fn)(void *), void *arg);   // on the current shard
 void     rt_yield(void);
@@ -222,6 +249,19 @@ ssize_t  rt_send_all(int fd, const struct iovec *iov, int n, uint32_t stall_ms);
 int      rt_close(int fd);
 void     rt_shard_send(unsigned shard, struct rt_msg *m);  // never blocks
 ```
+
+**Runtime contracts.**
+
+- `rt_run` returns once all shards are set up: 0, or `-EINVAL`, `-ENOMEM`, `-EAGAIN` or another `-errno`, after stopping and joining whatever started. It does not wait for `init_fn`. `init_fn` runs as each shard's first coroutine and may suspend, and none starts until every shard's setup has succeeded. "Recover all, then listen" is a barrier the broker builds on top. `rt_run` blocks `SIGTERM`, `SIGUSR1` and `SIGINT` in the calling thread before creating shards and leaves them blocked.
+- `rt_join` is called from the main thread once per `rt_run`, after `rt_run` returned 0; otherwise `-EINVAL`. It blocks until `rt_stop` has been called, no coroutine is alive on any shard and every sent message has been handled. Then it joins the shard threads, frees the runtime and returns 0. `rt_run` may then be called again, and it resets `rt_stopping()` to false.
+- `rt_wait_signal` is main thread only and is a plain `sigwait`. It returns 0 and sets `*signo`, or `-EINVAL` from a shard or before `rt_run`. It never returns `-ECANCELED`. `SIGINT` is treated like `SIGTERM`. A fatal storage error does not go through `rt_stop`: the shard logs with an unbuffered `write(2)` and calls `_exit(1)`.
+- `rt_spawn` returns 0, `-ENOMEM` (no stack) or `-EAGAIN` (per-shard limit). The new coroutine runs only after the caller suspends or yields, in FIFO order. On success the coroutine owns `arg`; on failure the caller keeps it. It may be called from a message handler and is still allowed after `rt_stop`.
+- Cancellation. After `rt_stop`, `rt_accept` and `rt_recv` return `-ECANCELED` at once, unless the receive had already completed, in which case its result is returned. Once `rt_recv` returns, for any reason, the kernel no longer uses `buf`. `rt_send_all` keeps working for `RL_SHUTDOWN_GRACE_MS` and then returns `-ECANCELED`. `rt_stop` wakes every event waiter once, and later waits work normally. `rt_event_wait_timeout` returns 0 if signalled or woken by `rt_stop`. `rt_stop` does not cut a sleep short, so keep sleeps brief. File I/O is never cancelled.
+- `rt_accept` returns a non-blocking, close-on-exec fd. On `-EMFILE` the accept loop sleeps before retrying.
+- `rt_recv` is a single receive: 1 to `len` bytes, 0 for EOF, or `-errno`. `len` of 0 and `timeout_ms` of 0 are `-EINVAL`. `-ETIMEDOUT` comes only if no bytes arrived, data racing with a timeout wins, and data and an error never come together. The timeout is per call, so a slow-drip client can hold a frame open. That limitation is accepted.
+- `rt_send_all` sends the full count (the sum of the iov lengths) or returns a negative error, never a partial count, and does not use `MSG_WAITALL`. `n` is 1 to `RL_SEND_MAX_IOV`, otherwise `-EINVAL`, because the runtime copies the iov onto a 64 KiB stack. `stall_ms` is time without progress, and 0 is `-EINVAL`. After any error except `-EINVAL`, part of the data may have been sent: the amount is not reported and the caller closes the connection. There is no `SIGPIPE`: the result is `-EPIPE` or `-ECONNRESET`. One sender per fd at a time, and buffers stay valid until return.
+- `rt_close` always releases the fd, even on error, and requires that no other coroutine is suspended on it. A reader and a writer that share an fd use `shutdown(fd, SHUT_RDWR)` to wake the other, and the last one out closes.
+- `rt_shard_send` never blocks and never allocates, because its overflow list is threaded through `rt_msg.next`. Main is not a shard and cannot call it. The target must be another shard, because for its own shard the caller does the work directly. It is still allowed after `rt_stop`. For `SIGUSR1`, main bumps an atomic counter that a coroutine on each shard polls.
 
 **Event semantics.** A signal wakes every coroutine that is waiting at that moment and is not remembered, so a signal with no waiters is lost. Callers recheck their condition in a loop. The timeout form serves the interval timer. Receive and send have their own timeouts, because an event timeout cannot interrupt a suspended send or receive.
 
@@ -275,7 +315,7 @@ data/<topic>/<partition>/
 - `meta` and `offsets` are replaced by writing a `.tmp` file, syncing it, renaming it and syncing the directory.
 - Topic and consumer names match `[A-Za-z0-9_-]{1,64}`, which also blocks path tricks such as `..`.
 
-**Creating a partition.** `data/` must already exist, or the broker refuses to start. The order is fixed: create the directories, create the first `.log`, `sync_dir`, write `meta`, then allow appends. Before the first append, sync the parent of every new directory: `data/` for a new topic directory, and the topic directory for a new partition directory. Otherwise a power cut can lose the whole partition. A partition directory with no `.log` and no `meta` is fresh, and so is a missing `meta` beside an empty log. A missing `meta` beside data, or a `meta` with a bad CRC, means the partition is refused with `CORRUPT_LOG`.
+**Creating a partition.** `data/` must already exist, or the broker refuses to start. The order is fixed: create the directories, create the first `.log`, `sync_dir`, write `meta`, then write batches. If the first `meta` cannot be written, appends still wait in memory and `plog_flush` writes that `meta` before any batch. Before the first append, sync the parent of every new directory: `data/` for a new topic directory, and the topic directory for a new partition directory. Otherwise a power cut can lose the whole partition. A partition directory with no `.log` and no `meta` is fresh, and so is a missing `meta` beside an empty log. A missing `meta` beside data, or a `meta` with a bad CRC, means the partition is refused with `CORRUPT_LOG`.
 
 **Parent syncs at every startup.** A kill between `mkdir` and the parent sync leaves a directory that no longer looks new at restart, so its parent would never be synced and a later power cut could lose the whole partition. So at every startup, before accepting appends, the broker syncs `data/` and each topic directory.
 
@@ -402,15 +442,16 @@ Only one segment per partition is scanned, so restart time should depend on segm
 
 | Failure | Response |
 | --- | --- |
-| Sync error on a file or directory, including `ENOSPC` | Log it and exit at once. Never retry the sync |
+| Sync error on a file or directory, including `ENOSPC` | Log it with an unbuffered `write(2)` and `_exit(1)` at once, not through `rt_stop`. Never retry the sync |
 | Write error `ENOSPC` or `EDQUOT` | Truncate to the last good length, fail every pending append with `STORAGE_FULL`, reset the next offset. Reads continue. If the truncate fails, exit |
-| `EINTR` or `EAGAIN` | The backend retries |
-| Any other write error | Fatal: log it and exit |
-| Short write inside a linked write and sync | The kernel breaks the chain and cancels the sync. The backend writes the rest, then syncs |
+| `EINTR` or `EAGAIN` on a write | The backend retries. A sync that ran and failed is never retried |
+| Any other write error | Fatal: log it with `write(2)` and `_exit(1)` |
+| Short write inside a linked write and sync | The kernel breaks the chain and cancels the sync with `-ECANCELED`, which is not a sync failure. The backend writes the rest, then syncs, or returns the write's error with `sync_failed` false |
+| `plog_flush` returns `-ENOSPC` or `-EDQUOT` | Drop all pending batches, including appends that arrived while suspended. The broker fails every waiter with `STORAGE_FULL` before suspending again |
 | CRC failure on a read | Return `CORRUPT_LOG`, never the bytes |
 | Client disconnects mid-request | The append still completes. Free the connection only after its last in-flight request returns |
 | Connection lost before a response | The client cannot know the outcome. A retry may duplicate, so delivery is at-least-once |
-| `SIGTERM` | Stop accepting, flush and sync all partitions, write `meta`, exit |
+| `SIGTERM` or `SIGINT` | `rt_stop`, drain connections, then flush and sync all partitions, write `meta`, exit (section 10) |
 | A second broker on the same data directory | The `flock` on `data/LOCK` fails; refuse to start |
 
 After a failed `fsync`, a restart can read pages from the cache that never reached the disk. That is why the broker exits on any sync error, and why recovery syncs and drops the file’s cached pages before it scans.
@@ -419,7 +460,7 @@ After a failed `fsync`, a restart can read pages from the cache that never reach
 
 - **Roll fails.** A roll can be abandoned only until the new `.log` is created. If creating it fails, no file exists, so keep the old segment, return `STORAGE_FULL` to the waiting producers and try again on a later flush. Once the new `.log` exists, the roll must finish. Never remove it and go back to the old segment: the unlink is not synced, so a power cut can bring the empty `.log` back, the old segment then counts as sealed with a next offset that no longer matches, and the partition is refused.
 - **`meta` write fails, partition not new.** Keep the old `meta` and retry later. This is safe because an older `meta` is still true. If the failure comes at the end of a roll, keep using the new segment.
-- **`meta` write fails, partition brand new.** There is no old `meta`, so no append is accepted until the first `meta` is written. Return `STORAGE_FULL` and retry. Otherwise the next restart would see data without `meta` and refuse the partition.
+- **`meta` write fails, partition brand new.** There is no old `meta`, so no batch is written until the first `meta` is written. Appends still go into the pending buffer, so a flush runs and retries the `meta`. If it cannot write it, `plog_flush` returns `-ENOSPC` or `-EDQUOT`, and the broker fails the waiting producers with `STORAGE_FULL`. Otherwise the next restart would see data without `meta` and refuse the partition.
 - **End of recovery.** The same rules apply, so a full disk never stops the broker from starting and serving reads.
 - **A sync error stays fatal.** It exits the process, as the failure table says.
 
@@ -512,11 +553,20 @@ The broker refuses to start if a topic’s partition count is lower than what is
 
 **Latency histogram.** Powers of two, each split into 16 buckets. One implementation is shared by the load generator and the broker’s stats.
 
-**Logging.** One line per event on stderr, written by the owning shard without locks. A fatal error is logged before the process exits.
+**Logging.** One line per event on stderr, written by the owning shard without locks. A fatal error is logged with an unbuffered `write(2)` before `_exit(1)`.
 
 **Startup order.** Raise the open-file limit, take the `flock` on `data/LOCK`, read the topic config, recover every partition, then open the listeners. A partition refused at recovery answers `CORRUPT_LOG` and does not stop the others.
 
-**Shutdown.** On `SIGTERM`, stop accepting, flush and sync all partitions, write `meta`, release the lock and exit.
+**Shutdown.** `SIGTERM` and `SIGINT` are the same.
+
+1. Main returns from `rt_wait_signal` and calls `rt_stop()`.
+2. Accept loops and readers exit through `-ECANCELED`. In-flight requests finish, writers drain within `RL_SHUTDOWN_GRACE_MS`, and connections close.
+3. Only when connections on all shards are gone does each flusher run `plog_flush(l, true)` and then `plog_close(l)`. Otherwise a forwarded append can reach a closed plog.
+4. `rt_join()` returns, and main releases the `flock` and exits.
+
+After `rt_stop`, a loop must not wait without a timeout unless something is guaranteed to signal it, and must never loop without suspending. While connections remain on any shard, a flusher keeps flushing and waits with `rt_event_wait_timeout`. It does the final flush and close only when `rt_stopping()` is true and connections on all shards are gone. Later waits suspend normally, so the risk of waiting is a hang, not a spin. Skipping the wait because `rt_stopping()` is true is what spins and starves the connections being drained.
+
+Week 1 needs only the single-shard version. Cross-shard draining arrives with multi-shard work in week 3.
 
 ## 11. Benchmarks and decisions left to measurement
 

@@ -640,7 +640,7 @@ An agent may draft whole files. What matters is that each of you can explain eve
 2. The pull request names every drafted file or part.
 3. Before it merges, the owner reads the draft, changes or extends something that matters (a check, an edge case, a test, or the fix for a planted bug), and explains the module with the code closed.
 4. It merges only when the tests pass and the reviewer can explain the change back in two sentences.
-5. Exceptions: the checker’s assertions and the invariant comments are always written by the two humans themselves. An agent never writes both a module and the checks that test it for the same mistake.
+5. Tests. The checker’s assertions and the invariant comments are always written by the two humans themselves. For the core durability modules (the batch codec, append, flush, `meta` and recovery), the tests must come from a different author than the code: a published or hardware reference, a different agent, or a human. An agent never writes both such a module and the checks that test it. For every other module, the same agent may write the code and the tests.
 
 **Who writes what**
 
@@ -659,7 +659,7 @@ An agent may draft whole files. What matters is that each of you can explain eve
 | Partition service (flusher and waiters), frame parser, connection limits | Sumukh | Agent drafts; owner reworks and explains |
 | Produce, Fetch, ListOffsets, Metadata and CommitOffset handlers | Sumukh | Agent drafts; owner reworks and explains |
 | Startup and shutdown order | Sumukh | Agent drafts; owner reworks and explains |
-| Buffer pool | Sumukh | Agent drafts; a plain free list if week 2 slips |
+| Buffer pool | Sumukh | Agent drafts; owner reworks and explains; a plain free list if week 2 slips |
 | Topic config parser, `logdump` | Saatwik | Agent may write; human reviews; the parser is fuzzed |
 | C client library, `SIGUSR1` stats dump | Sumukh | Agent may write; human reviews |
 | Test producer, `flock` and open-file limit setup | Sumukh | Agent may write |

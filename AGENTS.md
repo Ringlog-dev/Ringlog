@@ -49,7 +49,7 @@ The module ownership table is in section 13 of `docs/spec.md`. Modules marked "A
 2. The pull request names every drafted file or part.
 3. Before it merges, the owner reads the draft, changes or extends something that matters (a check, an edge case, a test, or the fix for a planted bug), and explains the module with the code closed.
 4. It merges only when the tests pass and the reviewer can explain the change back in two sentences.
-5. Exceptions: the checker's assertions and the invariant comments are always written by the two humans themselves. An agent never writes both a module and the checks that test it for the same mistake.
+5. Tests. The checker's assertions and the invariant comments are always written by the two humans themselves. For the core durability modules (the batch codec, append, flush, `meta` and recovery), the tests must come from a different author than the code: a published or hardware reference, a different agent, or a human. An agent never writes both such a module and the checks that test it. For every other module, the same agent may write the code and the tests.
 
 ## Git and pull requests
 

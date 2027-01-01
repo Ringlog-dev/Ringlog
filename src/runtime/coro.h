@@ -28,6 +28,17 @@ unsigned rt_sched_run_pass(void);
 /* Coroutines that have been spawned and have not finished. */
 unsigned rt_sched_alive(void);
 
+struct coro;
+
+/* The running coroutine, or NULL on the shard loop. */
+struct coro *rt_coro_self(void);
+
+/* Suspends the running coroutine until rt_coro_wake is called on it. */
+void rt_coro_park(void);
+
+/* Makes a parked coroutine ready. Same shard only. Does not switch to it. */
+void rt_coro_wake(struct coro *c);
+
 /* Returns 0, or -EBUSY if any coroutine is still alive. */
 int rt_sched_destroy(void);
 

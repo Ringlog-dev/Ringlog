@@ -114,6 +114,70 @@ static void test_finish_at_different_times(void) {
   finish();
 }
 
+static struct coro *sleeper;
+
+static void parks_once(void *arg) {
+  (void)arg;
+  trace_add('1');
+  sleeper = rt_coro_self();
+  rt_coro_park();
+  trace_add('2');
+}
+
+static void wakes_it(void *arg) {
+  (void)arg;
+  trace_add('w');
+  rt_coro_wake(sleeper);
+  trace_add('w'); /* waking does not switch */
+}
+
+static void test_park_and_wake(void) {
+  trace[0] = '\0';
+  start(8);
+  CHECK(rt_spawn(parks_once, NULL) == 0);
+  CHECK(rt_sched_run_pass() == 0); /* parked, so nothing is ready */
+  CHECK(rt_sched_alive() == 1);    /* but it still exists */
+  CHECK(rt_sched_run_pass() == 0);
+  CHECK(strcmp(trace, "1") == 0);
+
+  CHECK(rt_spawn(wakes_it, NULL) == 0);
+  CHECK(rt_sched_run_pass() == 1); /* woken, waiting for the next pass */
+  CHECK(strcmp(trace, "1ww") == 0);
+  CHECK(rt_sched_run_pass() == 0);
+  CHECK(strcmp(trace, "1ww2") == 0);
+  finish();
+}
+
+static struct coro *pair[2];
+
+static void parks_as(void *arg) {
+  int i = *(int *)arg;
+  trace_add(i == 0 ? 'a' : 'b');
+  pair[i] = rt_coro_self();
+  rt_coro_park();
+  trace_add(i == 0 ? 'A' : 'B');
+}
+
+static void wakes_both(void *arg) {
+  (void)arg;
+  trace_add('w');
+  rt_coro_wake(pair[1]);
+  rt_coro_wake(pair[0]);
+}
+
+static void test_wake_order(void) {
+  int first = 0, second = 1;
+  trace[0] = '\0';
+  start(8);
+  CHECK(rt_spawn(parks_as, &first) == 0);
+  CHECK(rt_spawn(parks_as, &second) == 0);
+  CHECK(rt_sched_run_pass() == 0);
+  CHECK(rt_spawn(wakes_both, NULL) == 0);
+  run_all();
+  CHECK(strcmp(trace, "abwBA") == 0); /* woken order, not parked order */
+  finish();
+}
+
 static unsigned done;
 static void keeps_locals(void *arg) {
   uint32_t seed = (uint32_t)(uintptr_t)arg;
@@ -291,6 +355,8 @@ int main(void) {
   test_take_turns();
   test_spawn_is_fifo();
   test_finish_at_different_times();
+  test_park_and_wake();
+  test_wake_order();
   test_many_keep_their_locals();
   test_limit();
   test_pass_is_bounded();

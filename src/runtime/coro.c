@@ -18,6 +18,7 @@ struct coro {
   void *map; /* guard page, then the stack */
   size_t map_size;
   bool finished;
+  bool parked;
 };
 
 struct sched {
@@ -31,7 +32,8 @@ struct sched {
 
 static _Thread_local struct sched t_sched;
 
-/* TODO(Sumukh): write the run queue invariant here, in your own words. */
+/* Invariant: a coroutine is in the run queue at most once, because it has only
+ * one next pointer. Coroutines leave in the order they joined. */
 static void ready_push(struct sched *s, struct coro *c) {
   c->next = NULL;
   if (s->tail) {
@@ -76,7 +78,8 @@ static void coro_main(void) {
   rt_ctx_switch(&self->ctx, &s->ctx, true);
 }
 
-/* TODO(Sumukh): say why this must run on the shard loop's stack. */
+/* Must run on the shard loop's stack: a coroutine that unmapped its own stack
+ * would have nowhere to return to and would crash. */
 static void coro_free(struct sched *s, struct coro *c) {
   rt_ctx_destroy(&c->ctx);
   munmap(c->map, c->map_size);
@@ -132,11 +135,28 @@ void rt_yield(void) {
   rt_ctx_switch(&self->ctx, &s->ctx, false);
 }
 
+struct coro *rt_coro_self(void) { return t_sched.current; }
+
+void rt_coro_park(void) {
+  struct sched *s = &t_sched;
+  struct coro *self = s->current;
+  assert(self != NULL && "rt_coro_park called outside a coroutine");
+  self->parked = true;
+  rt_ctx_switch(&self->ctx, &s->ctx, false);
+}
+
+void rt_coro_wake(struct coro *c) {
+  assert(c->parked && "rt_coro_wake on a coroutine that is not parked");
+  c->parked = false;
+  ready_push(&t_sched, c);
+}
+
 unsigned rt_sched_run_pass(void) {
   struct sched *s = &t_sched;
   assert(s->current == NULL && "rt_sched_run_pass called from a coroutine");
 
-  /* TODO(Sumukh): say what goes wrong if this loops until the queue is empty. */
+  /* Only run what was ready at the start. Looping until the queue is empty
+   * would never end if a coroutine keeps yielding, so I/O would never be polled. */
   for (unsigned n = s->ready; n > 0; n--) {
     struct coro *c = ready_pop(s);
     s->current = c;

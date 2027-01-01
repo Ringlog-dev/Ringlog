@@ -41,15 +41,15 @@ Nothing in `include/ringlog/` changes without both owners' approval on the pull 
 
 ## Who writes what
 
-The module ownership table is in section 13 of `docs/spec.md`. Modules marked "By hand" are written by their owner. Modules marked "Agent may write" can be generated, and a human still reviews them.
+The module ownership table is in section 13 of `docs/spec.md`. Modules marked "Agent drafts" may be generated as whole files, and the owner reworks and explains them under the rules below. Modules marked "By hand" are written by the humans. Modules marked "Agent may write" can be generated, and a human still reviews them.
 
-## Rules for the by-hand modules
+## Rules for the drafted and by-hand modules
 
-1. The owner attempts it first. Agents start with hints, explanations, review and test ideas.
-2. If the owner is stuck, an agent may generate a small piece, about one function at a time, never a whole module.
-3. The pull request says which parts were generated. The owner explains them line by line and names the invariant or deliverable each part serves.
-4. It merges only when the tests pass and the owner can explain it with the code closed. The reviewer still explains the change back in two sentences.
-5. Exception: the checker's assertions are always written by the two humans themselves.
+1. An agent may draft a whole file. Each draft comes with a short note: the main ideas, the invariant each part serves, and the questions an interviewer would ask about it.
+2. The pull request names every drafted file or part.
+3. Before it merges, the owner reads the draft, changes or extends something that matters (a check, an edge case, a test, or the fix for a planted bug), and explains the module with the code closed.
+4. It merges only when the tests pass and the reviewer can explain the change back in two sentences.
+5. Tests. The checker's assertions and the invariant comments are always written by the two humans themselves. For the core durability modules (the batch codec, append, flush, `meta` and recovery), the tests must come from a different author than the code: a published or hardware reference, a different agent, or a human. An agent never writes both such a module and the checks that test it. For every other module, the same agent may write the code and the tests.
 
 ## Git and pull requests
 

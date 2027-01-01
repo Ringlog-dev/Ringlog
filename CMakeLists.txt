@@ -61,3 +61,14 @@ endforeach()
 #   rl_broker   -> rl_storage, rl_runtime, rl_net
 # Storage tests link rl_storage without rl_runtime; that is how CI enforces the rule.
 # Each module adds its own add_library and add_test lines in the pull request that adds it.
+
+# The coroutine runtime. liburing is linked here once the socket loop lands.
+find_package(Threads REQUIRED)
+add_library(rl_runtime STATIC src/runtime/ctx.c src/runtime/coro.c)
+target_include_directories(rl_runtime PRIVATE src/runtime)
+target_link_libraries(rl_runtime PUBLIC rl_headers PRIVATE rl_warnings)
+
+add_executable(test_coro tests/test_coro.c)
+target_include_directories(test_coro PRIVATE src/runtime)
+target_link_libraries(test_coro PRIVATE rl_runtime rl_warnings Threads::Threads)
+add_test(NAME coro COMMAND test_coro)

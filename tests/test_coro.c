@@ -246,6 +246,23 @@ static void test_limit_from_inside(void) {
   finish();
 }
 
+static void retries_spawn(void *arg) {
+  CHECK(rt_spawn(count_run, arg) == -EAGAIN);
+  rt_yield(); /* the other coroutine finishes here and gives its place back */
+  CHECK(rt_spawn(count_run, arg) == 0);
+}
+
+/* A refusal is temporary: the same caller succeeds once a place is free. */
+static void test_retry_after_limit(void) {
+  int runs = 0;
+  start(2);
+  CHECK(rt_spawn(retries_spawn, &runs) == 0);
+  CHECK(rt_spawn(count_run, &runs) == 0);
+  run_all();
+  CHECK(runs == 2); /* the other coroutine and the retry, not the refused one */
+  finish();
+}
+
 static bool stop_spinning;
 static void spinner(void *arg) {
   (void)arg;
@@ -381,6 +398,7 @@ int main(void) {
   test_many_keep_their_locals();
   test_limit();
   test_limit_from_inside();
+  test_retry_after_limit();
   test_pass_is_bounded();
   test_stacks_are_freed();
   test_guard_page();

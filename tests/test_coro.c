@@ -148,6 +148,32 @@ static void test_park_and_wake(void) {
   finish();
 }
 
+static void parks_twice(void *arg) {
+  (void)arg;
+  sleeper = rt_coro_self();
+  trace_add('1');
+  rt_coro_park();
+  trace_add('2');
+  rt_coro_park();
+  trace_add('3');
+}
+
+/* Each wake resumes the coroutine once, up to its next park. */
+static void test_park_twice(void) {
+  trace[0] = '\0';
+  start(1);
+  CHECK(rt_spawn(parks_twice, NULL) == 0);
+  run_all();
+  CHECK(strcmp(trace, "1") == 0);
+  rt_coro_wake(sleeper);
+  run_all();
+  CHECK(strcmp(trace, "12") == 0);
+  rt_coro_wake(sleeper);
+  run_all();
+  CHECK(strcmp(trace, "123") == 0);
+  finish();
+}
+
 static struct coro *pair[2];
 
 static void parks_as(void *arg) {
@@ -395,6 +421,7 @@ int main(void) {
   test_finish_at_different_times();
   test_park_and_wake();
   test_wake_order();
+  test_park_twice();
   test_many_keep_their_locals();
   test_limit();
   test_limit_from_inside();

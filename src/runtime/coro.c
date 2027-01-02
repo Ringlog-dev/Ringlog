@@ -32,8 +32,9 @@ struct sched {
 
 static _Thread_local struct sched t_sched;
 
-/* Invariant: a coroutine is in the run queue at most once, because it has only
- * one next pointer. Coroutines leave in the order they joined. */
+/* Invariant: a coroutine is never in the run queue twice. It has one next
+ * pointer, so a second push would overwrite it and lose the coroutines behind
+ * it. New ones join at the tail, so everyone runs in the order they joined. */
 static void ready_push(struct sched *s, struct coro *c) {
   c->next = NULL;
   if (s->tail) {
@@ -78,8 +79,9 @@ static void coro_main(void) {
   rt_ctx_switch(&self->ctx, &s->ctx, true);
 }
 
-/* Must run on the shard loop's stack: a coroutine that unmapped its own stack
- * would have nowhere to return to and would crash. */
+/* Only the shard loop may call this. A finished coroutine is still standing on
+ * its own stack, so unmapping it there would crash on the next instruction that
+ * touches the stack. */
 static void coro_free(struct sched *s, struct coro *c) {
   rt_ctx_destroy(&c->ctx);
   munmap(c->map, c->map_size);
@@ -155,8 +157,9 @@ unsigned rt_sched_run_pass(void) {
   struct sched *s = &t_sched;
   assert(s->current == NULL && "rt_sched_run_pass called from a coroutine");
 
-  /* Only run what was ready at the start. Looping until the queue is empty
-   * would never end if a coroutine keeps yielding, so I/O would never be polled. */
+  /* Take the count once, before running anything. A coroutine that keeps
+   * yielding rejoins the queue each time, so waiting for an empty queue could
+   * take forever and the shard would stop checking for I/O. */
   for (unsigned n = s->ready; n > 0; n--) {
     struct coro *c = ready_pop(s);
     s->current = c;

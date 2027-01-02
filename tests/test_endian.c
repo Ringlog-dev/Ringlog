@@ -1,4 +1,4 @@
-/* tests/test_endian.c: checks put_u32le and get_u32le against fixed bytes. */
+/* tests/test_endian.c: put/get for u16le, u32le and u64le against fixed bytes. */
 #include <stddef.h>
 #include <stdio.h>
 

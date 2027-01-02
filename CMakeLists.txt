@@ -47,7 +47,7 @@ if(rl_header_check_sources)
 endif()
 
 # Codec tests. Each one is a plain program that exits non-zero on failure.
-foreach(t endian crc32c)
+foreach(t endian crc32c batch)
   add_executable(test_${t} tests/test_${t}.c)
   target_link_libraries(test_${t} PRIVATE rl_warnings rl_headers)
   target_include_directories(test_${t} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)

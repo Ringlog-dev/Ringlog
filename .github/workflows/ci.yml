@@ -22,8 +22,29 @@ jobs:
       - name: Build
         run: cmake --build build
       - name: Test
-        # No tests exist on day 1. Change to --no-tests=error once the first test lands.
-        run: ctest --test-dir build --output-on-failure --no-tests=ignore
+        # --no-tests=error: a build that finds zero tests is a failure, not a pass.
+        run: ctest --test-dir build --output-on-failure --no-tests=error
+
+  sanitize:
+    # The same tests under AddressSanitizer + UndefinedBehaviorSanitizer. Some bugs
+    # (such as reading one byte past the end of a buffer) only show up here.
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install packages
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build liburing-dev clang
+      - name: Configure
+        run: cmake -S . -B build-asan -G Ninja -DCMAKE_C_COMPILER=${{ matrix.compiler }} -DRL_SANITIZE=address,undefined
+      - name: Build
+        run: cmake --build build-asan
+      - name: Test
+        env:
+          UBSAN_OPTIONS: print_stacktrace=1
+        run: ctest --test-dir build-asan --output-on-failure --no-tests=error
 
   platform-check:
     # Day 0 check from the plan: kernel version, liburing version, and whether a real

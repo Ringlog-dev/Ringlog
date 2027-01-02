@@ -24,6 +24,36 @@ target_include_directories(rl_headers INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/incl
 
 enable_testing()
 
+# Every public header and every internal codec header must compile on its own.
+# One generated .c file per header includes it first and nothing else, so a header
+# that forgets an #include of its own fails here and not in some later file.
+file(GLOB rl_public_headers CONFIGURE_DEPENDS
+     RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}/include
+     ${CMAKE_CURRENT_SOURCE_DIR}/include/ringlog/*.h)
+file(GLOB rl_internal_headers CONFIGURE_DEPENDS
+     RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}/src
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/*/*.h)
+set(rl_header_check_sources "")
+foreach(hdr IN LISTS rl_public_headers rl_internal_headers)
+  string(MAKE_C_IDENTIFIER "${hdr}" hdr_id)
+  set(hdr_src ${CMAKE_BINARY_DIR}/header_check/${hdr_id}.c)
+  file(GENERATE OUTPUT ${hdr_src} CONTENT "#include <${hdr}>\n")
+  list(APPEND rl_header_check_sources ${hdr_src})
+endforeach()
+if(rl_header_check_sources)
+  add_library(rl_header_check OBJECT ${rl_header_check_sources})
+  target_link_libraries(rl_header_check PRIVATE rl_warnings rl_headers)
+  target_include_directories(rl_header_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+endif()
+
+# Codec tests. Each one is a plain program that exits non-zero on failure.
+foreach(t endian crc32c)
+  add_executable(test_${t} tests/test_${t}.c)
+  target_link_libraries(test_${t} PRIVATE rl_warnings rl_headers)
+  target_include_directories(test_${t} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  add_test(NAME ${t} COMMAND test_${t})
+endforeach()
+
 # Dependencies point one way. When code exists, the layers are:
 #   rl_storage  -> rl_headers only        (includes io.h, never rt.h)
 #   rl_runtime  -> rl_headers, liburing

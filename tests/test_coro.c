@@ -225,6 +225,27 @@ static void test_limit(void) {
   finish();
 }
 
+static void spawns_at_limit(void *arg) {
+  trace_add('a');
+  CHECK(rt_spawn(count_run, arg) == -EAGAIN);
+  CHECK(rt_sched_alive() == 1); /* the refused one left nothing behind */
+  trace_add('b');
+  rt_yield();
+  trace_add('c');
+}
+
+/* The caller counts towards the limit, and a refusal does not harm it. */
+static void test_limit_from_inside(void) {
+  int refused = 0;
+  trace[0] = '\0';
+  start(1);
+  CHECK(rt_spawn(spawns_at_limit, &refused) == 0);
+  run_all();
+  CHECK(strcmp(trace, "abc") == 0);
+  CHECK(refused == 0);
+  finish();
+}
+
 static bool stop_spinning;
 static void spinner(void *arg) {
   (void)arg;
@@ -359,6 +380,7 @@ int main(void) {
   test_wake_order();
   test_many_keep_their_locals();
   test_limit();
+  test_limit_from_inside();
   test_pass_is_bounded();
   test_stacks_are_freed();
   test_guard_page();
